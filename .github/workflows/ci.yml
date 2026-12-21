@@ -22,6 +22,8 @@ jobs:
       - name: Test
         run: go test ./...
       - name: Run Doctor
+        # Fork PRs get no secrets.
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           SKIPPER_SPREADSHEET_ID: ${{ secrets.SKIPPER_SPREADSHEET_ID }}
           GOOGLE_CREDS_B64: ${{ secrets.GOOGLE_CREDS_B64 }}
