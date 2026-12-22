@@ -34,6 +34,12 @@ doctor \
   --reference-sheets "Shared,Mobile"
 ```
 
+For CI, run `doctor --json` with the same configuration. Standard output is one
+JSON object with `checks` (an ordered array of check names and statuses), plus
+`warnings` and `errors` counts. Statuses are `ok`, `warning`, `error` and
+`skipped`. The JSON report omits free-form details and reference sheet names;
+run the ordinary text report for interactive diagnosis.
+
 ## Checks
 
 The doctor validates:

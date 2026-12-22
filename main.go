@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -59,6 +60,7 @@ func main() {
 	flag.StringVar(&sheetName, "sheet-name", os.Getenv("SKIPPER_SHEET_NAME"), "Sheet name (optional, uses first sheet if empty)")
 	refSheets := flag.String("reference-sheets", os.Getenv("SKIPPER_REFERENCE_SHEETS"), "Comma-separated reference sheet names (optional)")
 	showVersion := flag.Bool("version", false, "Show version")
+	jsonOutput := flag.Bool("json", false, "Print a JSON report to stdout")
 	flag.Parse()
 
 	if *showVersion {
@@ -88,10 +90,20 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	fmt.Println("\nSkipper doctor — checking your setup")
-
-	results := runChecks(ctx, cfg)
-	printSummary(results)
+	var reportCheck func(result)
+	if !*jsonOutput {
+		fmt.Println("\nSkipper doctor — checking your setup")
+		reportCheck = printResult
+	}
+	results := runChecks(ctx, cfg, reportCheck)
+	if *jsonOutput {
+		if err := writeJSONReport(os.Stdout, results); err != nil {
+			fmt.Fprintln(os.Stderr, "Error: could not write JSON report:", err)
+			os.Exit(2)
+		}
+	} else {
+		printSummary(results)
+	}
 
 	hasError := false
 	for _, r := range results {
@@ -106,29 +118,32 @@ func main() {
 	}
 }
 
-func runChecks(ctx context.Context, cfg appConfig) []result {
+func runChecks(ctx context.Context, cfg appConfig, reportCheck func(result)) []result {
 	var results []result
+	record := func(r result) {
+		results = append(results, r)
+		if reportCheck != nil {
+			reportCheck(r)
+		}
+	}
 
 	// Step 1: Credentials
 	credJSON, res := checkCredentials(cfg)
-	results = append(results, res)
-	printResult(res)
+	record(res)
 	if res.status == statusError {
 		return results
 	}
 
 	// Step 2: Sheets API service
 	svc, res := buildSheetsService(ctx, credJSON)
-	results = append(results, res)
-	printResult(res)
+	record(res)
 	if res.status == statusError {
 		return results
 	}
 
 	// Step 2b: API reachability
 	spreadsheet, latency, res := checkAPIReachable(ctx, svc, cfg.spreadsheetID)
-	results = append(results, res)
-	printResult(res)
+	record(res)
 	if res.status == statusError {
 		return results
 	}
@@ -139,45 +154,38 @@ func runChecks(ctx context.Context, cfg appConfig) []result {
 		status: statusOK,
 		detail: fmt.Sprintf("id: %s (%dms)", cfg.spreadsheetID, latency.Milliseconds()),
 	}
-	results = append(results, res)
-	printResult(res)
+	record(res)
 
 	// Step 4: Tab existence
 	values, resolvedName, res := checkSheetTabFound(ctx, svc, cfg.spreadsheetID, cfg.sheetName, spreadsheet)
-	results = append(results, res)
-	printResult(res)
+	record(res)
 	if res.status == statusError {
 		return results
 	}
 
 	// Step 5: Schema
 	testIDCol, disabledUntilCol, res := checkSchemaValid(values, resolvedName)
-	results = append(results, res)
-	printResult(res)
+	record(res)
 	if res.status == statusError {
 		return results
 	}
 
 	// Step 6: Test IDs and date formats
 	res = checkTestIDs(values, testIDCol)
-	results = append(results, res)
-	printResult(res)
+	record(res)
 
 	res = checkDateFormats(values, disabledUntilCol)
-	results = append(results, res)
-	printResult(res)
+	record(res)
 
 	// Step 7: Write permission
 	res = checkWritePermission(ctx, svc, cfg.spreadsheetID)
-	results = append(results, res)
-	printResult(res)
+	record(res)
 
 	// Step 8: Reference sheets
 	if len(cfg.referenceSheets) > 0 {
 		refResults := checkReferenceSheets(ctx, svc, cfg.spreadsheetID, cfg.referenceSheets)
-		results = append(results, refResults...)
 		for _, r := range refResults {
-			printResult(r)
+			record(r)
 		}
 	}
 
@@ -593,6 +601,40 @@ func printSummary(results []result) {
 		}
 	}
 	fmt.Println()
+}
+
+func writeJSONReport(w io.Writer, results []result) error {
+	type check struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	}
+	report := struct {
+		Checks   []check `json:"checks"`
+		Warnings int     `json:"warnings"`
+		Errors   int     `json:"errors"`
+	}{Checks: make([]check, 0, len(results))}
+	for _, r := range results {
+		var state string
+		switch r.status {
+		case statusOK:
+			state = "ok"
+		case statusWarn:
+			state = "warning"
+			report.Warnings++
+		case statusError:
+			state = "error"
+			report.Errors++
+		case statusSkip:
+			state = "skipped"
+		}
+		// Keep identifiers and raw diagnostics out of CI's JSON output.
+		name := r.label
+		if strings.HasPrefix(name, "Reference sheet ") {
+			name = "Reference sheet"
+		}
+		report.Checks = append(report.Checks, check{Name: name, Status: state})
+	}
+	return json.NewEncoder(w).Encode(report)
 }
 
 func toStringSlice(row []any) []string {
