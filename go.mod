@@ -1,9 +1,9 @@
 module github.com/get-skipper/doctor
 
-go 1.21
+go 1.23.0
 
 require (
-	golang.org/x/oauth2 v0.21.0
+	golang.org/x/oauth2 v0.27.0
 	google.golang.org/api v0.186.0
 )
 
