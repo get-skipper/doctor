@@ -10,8 +10,11 @@ import (
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/api/option"
 )
@@ -171,5 +174,48 @@ func TestCredentialsFileFromEnv(t *testing.T) {
 		if got := credentialsFileFromEnv(); got != tt.want {
 			t.Errorf("%+v: got %q", tt, got)
 		}
+	}
+}
+
+func TestPolicyChecks(t *testing.T) {
+	day := func(n int) string { return time.Now().UTC().AddDate(0, 0, n).Format(time.DateOnly) }
+	rows := [][]any{
+		{"testId", "disabledUntil"},
+		{"A  Test", day(-8)},
+		{"b", day(-7)},
+		{"c", day(30)},
+		{"gone", day(31)},
+		{"", "soon"},
+	}
+	list := filepath.Join(t.TempDir(), "ids.txt")
+	if err := os.WriteFile(list, []byte("a test\r\nB\n\nc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	known, err := readTestIDs(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := fakeConfig(t, fakeSheets{tabs: map[string][][]any{"main": rows}})
+	cfg.maxExpiredDays, cfg.maxDisabledDays, cfg.knownIDs = 7, 30, known
+
+	got := map[string]string{}
+	for _, r := range runChecks(context.Background(), cfg, nil) {
+		got[r.label] = r.detail
+	}
+	for label, want := range map[string]string{
+		"Stale dates":       "1 expired more than 7 days ago (rows 2)",
+		"Quarantine length": "1 disabled more than 30 days ahead (rows 5)",
+		"Orphans":           "1 not in the test list (rows 5)",
+	} {
+		if got[label] != want {
+			t.Errorf("%s: got %q, want %q", label, got[label], want)
+		}
+	}
+
+	if err := os.WriteFile(list, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readTestIDs(list); err == nil {
+		t.Error("an empty list must be an error")
 	}
 }

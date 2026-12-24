@@ -48,6 +48,10 @@ type appConfig struct {
 	onRows func([][]any)
 	// checkWrite probes editor access, which needs the full Sheets scope.
 	checkWrite bool
+	// Optional policy checks on the main sheet; zero values turn them off.
+	maxExpiredDays  int
+	maxDisabledDays int
+	knownIDs        map[string]bool
 	// apiOptions lets tests point the Sheets client at a fake server.
 	apiOptions []option.ClientOption
 }
@@ -74,6 +78,10 @@ func main() {
 	jsonOutput := flag.Bool("json", false, "Print a JSON report to stdout")
 	listSuppressed := flag.Bool("list-suppressed", false, "With --json, include the IDs and dates of currently disabled tests")
 	checkWrite := flag.Bool("check-write", os.Getenv("SKIPPER_MODE") == "sync", "Also check editor access, needed for sync mode (default when SKIPPER_MODE=sync)")
+	maxExpired := flag.Int("max-expired-days", 0, "Warn about rows expired more than this many days ago (0 = off)")
+	envMaxDisabled, envErr := strconv.Atoi(cmp.Or(os.Getenv("SKIPPER_MAX_QUARANTINE_DAYS"), "0"))
+	maxDisabled := flag.Int("max-disabled-days", envMaxDisabled, "Warn about rows disabled more than this many days ahead (0 = off; default SKIPPER_MAX_QUARANTINE_DAYS)")
+	testIDsFile := flag.String("test-ids", "", "File with one test ID per line; warn about rows that match none")
 	flag.Parse()
 
 	if *showVersion {
@@ -94,6 +102,20 @@ func main() {
 		for i, s := range cfg.referenceSheets {
 			cfg.referenceSheets[i] = strings.TrimSpace(s)
 		}
+	}
+
+	if envErr != nil {
+		fmt.Fprintln(os.Stderr, "Error: SKIPPER_MAX_QUARANTINE_DAYS must be a number")
+		os.Exit(2)
+	}
+	cfg.maxExpiredDays, cfg.maxDisabledDays = *maxExpired, *maxDisabled
+	if *testIDsFile != "" {
+		known, err := readTestIDs(*testIDsFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Error: --test-ids:", err)
+			os.Exit(2)
+		}
+		cfg.knownIDs = known
 	}
 
 	if cfg.spreadsheetID == "" {
@@ -212,6 +234,22 @@ func runChecks(ctx context.Context, cfg appConfig, reportCheck func(result)) []r
 
 	res = checkDateFormats(values, disabledUntilCol)
 	record(res)
+
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	if cfg.maxExpiredDays > 0 {
+		cutoff := today.AddDate(0, 0, -cfg.maxExpiredDays).Format(time.DateOnly)
+		record(checkRows(values, "Stale dates", fmt.Sprintf("expired more than %d days ago", cfg.maxExpiredDays), disabledUntilCol,
+			func(date string) bool { return isDate(date) && date < cutoff }))
+	}
+	if cfg.maxDisabledDays > 0 {
+		limit := today.AddDate(0, 0, cfg.maxDisabledDays).Format(time.DateOnly)
+		record(checkRows(values, "Quarantine length", fmt.Sprintf("disabled more than %d days ahead", cfg.maxDisabledDays), disabledUntilCol,
+			func(date string) bool { return isDate(date) && date > limit }))
+	}
+	if cfg.knownIDs != nil {
+		record(checkRows(values, "Orphans", "not in the test list", testIDCol,
+			func(id string) bool { return !cfg.knownIDs[normalizeTestID(id)] }))
+	}
 
 	// Step 7: Write permission
 	res = result{label: "Write permission", status: statusSkip, detail: "not checked (use --check-write for sync mode)"}
@@ -676,7 +714,7 @@ func suppressedTests(sheetRows [][][]any, today string) []suppressedTest {
 			if _, err := time.Parse(time.DateOnly, date); err != nil || id == "" || date < today {
 				continue
 			}
-			key := strings.ToLower(strings.Join(strings.Fields(id), " "))
+			key := normalizeTestID(id)
 			if date > latest[key].DisabledUntil {
 				latest[key] = suppressedTest{id, date}
 			}
@@ -690,6 +728,51 @@ func suppressedTests(sheetRows [][][]any, today string) []suppressedTest {
 		return cmp.Or(cmp.Compare(a.DisabledUntil, b.DisabledUntil), cmp.Compare(a.TestID, b.TestID))
 	})
 	return list
+}
+
+// normalizeTestID matches the Skipper ports: case and runs of whitespace are ignored.
+func normalizeTestID(id string) string {
+	return strings.ToLower(strings.Join(strings.Fields(id), " "))
+}
+
+func isDate(s string) bool {
+	_, err := time.Parse(time.DateOnly, s)
+	return err == nil
+}
+
+func readTestIDs(path string) (map[string]bool, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]bool)
+	for line := range strings.Lines(string(raw)) {
+		if id := normalizeTestID(line); id != "" {
+			ids[id] = true
+		}
+	}
+	// An empty list would mark every row as orphan: more likely a broken export.
+	if len(ids) == 0 {
+		return nil, errors.New("no test IDs in " + path)
+	}
+	return ids, nil
+}
+
+// checkRows warns with the numbers of the rows whose non-empty cell in col matches.
+func checkRows(vr *sheets.ValueRange, label, problem string, col int, bad func(string) bool) result {
+	var rows []string
+	for i, row := range vr.Values[1:] {
+		if col >= len(row) || row[col] == nil {
+			continue
+		}
+		if v := strings.TrimSpace(fmt.Sprint(row[col])); v != "" && bad(v) {
+			rows = append(rows, strconv.Itoa(i+2))
+		}
+	}
+	if len(rows) == 0 {
+		return result{label: label, status: statusOK, detail: "none " + problem}
+	}
+	return result{label: label, status: statusWarn, detail: fmt.Sprintf("%d %s (rows %s)", len(rows), problem, strings.Join(rows, ", "))}
 }
 
 // writeJSONReport adds "suppressed" only when the caller asked for it (non-nil).

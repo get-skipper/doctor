@@ -4,7 +4,7 @@ A CLI tool to validate your Skipper setup in one shot, before it goes anywhere n
 
 ## Installation
 
-Download a binary from [releases](https://github.com/get-skipper/doctor/releases), or build from source:
+Download a binary from [releases](https://github.com/get-skipper/doctor/releases) (each release lists `checksums.txt`), or build from source:
 
 ```bash
 git clone https://github.com/get-skipper/doctor.git
@@ -41,6 +41,12 @@ By default `doctor` asks for the read-only Sheets scope, so a **Viewer** share i
 enough. Pass `--check-write` (on by default when `SKIPPER_MODE=sync`) to also
 check editor access.
 
+Optional policy checks on the main sheet, off by default:
+
+- `--max-expired-days 30` warns about rows that expired more than 30 days ago.
+- `--max-disabled-days 90` (or `SKIPPER_MAX_QUARANTINE_DAYS=90`) warns about rows disabled further ahead than that.
+- `--test-ids ids.txt` (one test ID per line) warns about orphan rows that match no test.
+
 For CI, run `doctor --json` with the same configuration. Standard output is one
 JSON object with `checks` (an ordered array of check names and statuses), plus
 `warnings` and `errors` counts. Statuses are `ok`, `warning`, `error` and
@@ -74,6 +80,7 @@ Exit code is **0** if all checks pass, **1** if any warning or error is found.
 | `GOOGLE_CREDS_B64` | — | Base64-encoded service account JSON (for CI) |
 | `SKIPPER_SHEET_NAME` | — | Sheet name (optional, uses first sheet if empty) |
 | `SKIPPER_REFERENCE_SHEETS` | — | Comma-separated reference sheet names (optional) |
+| `SKIPPER_MAX_QUARANTINE_DAYS` | — | Default for `--max-disabled-days` |
 | `SKIPPER_MODE` | — | `sync` turns on the write permission check |
 | `NO_COLOR` | — | Disable colored output |
 
@@ -85,7 +92,8 @@ Add a step to your CI workflow to validate the setup. Download the latest binary
 - name: Download Doctor
   run: |
     VERSION=$(curl -s https://api.github.com/repos/get-skipper/doctor/releases/latest | grep tag_name | cut -d'"' -f4)
-    curl -L https://github.com/get-skipper/doctor/releases/download/${VERSION}/doctor-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m) -o doctor
+    ARCH=$(uname -m | sed -e s/x86_64/amd64/ -e s/aarch64/arm64/)
+    curl -fL https://github.com/get-skipper/doctor/releases/download/${VERSION}/doctor-$(uname -s | tr '[:upper:]' '[:lower:]')-${ARCH} -o doctor
     chmod +x doctor
 
 - name: Run Doctor
