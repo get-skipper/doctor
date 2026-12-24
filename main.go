@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +44,8 @@ type appConfig struct {
 	credentialsB64  string
 	sheetName       string
 	referenceSheets []string
+	// onRows, when set, receives the rows of every sheet that was read.
+	onRows func([][]any)
 }
 
 const sheetsScope = "https://www.googleapis.com/auth/spreadsheets"
@@ -61,6 +65,7 @@ func main() {
 	refSheets := flag.String("reference-sheets", os.Getenv("SKIPPER_REFERENCE_SHEETS"), "Comma-separated reference sheet names (optional)")
 	showVersion := flag.Bool("version", false, "Show version")
 	jsonOutput := flag.Bool("json", false, "Print a JSON report to stdout")
+	listSuppressed := flag.Bool("list-suppressed", false, "With --json, include the IDs and dates of currently disabled tests")
 	flag.Parse()
 
 	if *showVersion {
@@ -90,6 +95,11 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	var rows [][][]any
+	if *listSuppressed {
+		cfg.onRows = func(r [][]any) { rows = append(rows, r) }
+	}
+
 	var reportCheck func(result)
 	if !*jsonOutput {
 		fmt.Println("\nSkipper doctor — checking your setup")
@@ -97,7 +107,11 @@ func main() {
 	}
 	results := runChecks(ctx, cfg, reportCheck)
 	if *jsonOutput {
-		if err := writeJSONReport(os.Stdout, results); err != nil {
+		var disabled []suppressedTest
+		if *listSuppressed {
+			disabled = suppressedTests(rows, time.Now().UTC().Format(time.DateOnly))
+		}
+		if err := writeJSONReport(os.Stdout, results, disabled); err != nil {
 			fmt.Fprintln(os.Stderr, "Error: could not write JSON report:", err)
 			os.Exit(2)
 		}
@@ -163,6 +177,10 @@ func runChecks(ctx context.Context, cfg appConfig, reportCheck func(result)) []r
 		return results
 	}
 
+	if cfg.onRows != nil {
+		cfg.onRows(values.Values)
+	}
+
 	// Step 5: Schema
 	testIDCol, disabledUntilCol, res := checkSchemaValid(values, resolvedName)
 	record(res)
@@ -183,7 +201,7 @@ func runChecks(ctx context.Context, cfg appConfig, reportCheck func(result)) []r
 
 	// Step 8: Reference sheets
 	if len(cfg.referenceSheets) > 0 {
-		refResults := checkReferenceSheets(ctx, svc, cfg.spreadsheetID, cfg.referenceSheets)
+		refResults := checkReferenceSheets(ctx, svc, cfg.spreadsheetID, cfg.referenceSheets, cfg.onRows)
 		for _, r := range refResults {
 			record(r)
 		}
@@ -487,15 +505,15 @@ func checkDateFormats(vr *sheets.ValueRange, disabledUntilCol int) result {
 }
 
 func checkWritePermission(ctx context.Context, svc *sheets.Service, spreadsheetID string) result {
+	// Deleting metadata that does not exist needs editor access and changes nothing.
 	req := &sheets.BatchUpdateSpreadsheetRequest{
-		Requests: []*sheets.Request{
-			{
-				UpdateSpreadsheetProperties: &sheets.UpdateSpreadsheetPropertiesRequest{
-					Properties: &sheets.SpreadsheetProperties{},
-					Fields:     "title", // dummy field that won't cause modification
+		Requests: []*sheets.Request{{
+			DeleteDeveloperMetadata: &sheets.DeleteDeveloperMetadataRequest{
+				DataFilter: &sheets.DataFilter{
+					DeveloperMetadataLookup: &sheets.DeveloperMetadataLookup{MetadataKey: "skipper-doctor-write-probe"},
 				},
 			},
-		},
+		}},
 	}
 	_, err := svc.Spreadsheets.BatchUpdate(spreadsheetID, req).
 		Context(ctx).
@@ -525,7 +543,7 @@ func checkWritePermission(ctx context.Context, svc *sheets.Service, spreadsheetI
 	}
 }
 
-func checkReferenceSheets(ctx context.Context, svc *sheets.Service, spreadsheetID string, names []string) []result {
+func checkReferenceSheets(ctx context.Context, svc *sheets.Service, spreadsheetID string, names []string, onRows func([][]any)) []result {
 	var results []result
 	for _, name := range names {
 		quotedName := quoteSheetName(name)
@@ -539,6 +557,10 @@ func checkReferenceSheets(ctx context.Context, svc *sheets.Service, spreadsheetI
 				detail: err.Error(),
 			})
 			continue
+		}
+
+		if onRows != nil {
+			onRows(vr.Values)
 		}
 
 		rowCount := len(vr.Values)
@@ -603,16 +625,64 @@ func printSummary(results []result) {
 	fmt.Println()
 }
 
-func writeJSONReport(w io.Writer, results []result) error {
+type suppressedTest struct {
+	TestID        string `json:"testId"`
+	DisabledUntil string `json:"disabledUntil"`
+}
+
+// suppressedTests mirrors the Skipper ports: a test is disabled through the whole
+// disabledUntil day (UTC), and across sheets the latest date wins.
+func suppressedTests(sheetRows [][][]any, today string) []suppressedTest {
+	latest := make(map[string]suppressedTest)
+	for _, rows := range sheetRows {
+		if len(rows) == 0 {
+			continue
+		}
+		header := toStringSlice(rows[0])
+		for i := range header {
+			header[i] = strings.TrimSpace(header[i])
+		}
+		idCol, dateCol := indexOf(header, "testId"), indexOf(header, "disabledUntil")
+		if idCol < 0 || dateCol < 0 {
+			continue
+		}
+		for _, row := range rows[1:] {
+			if idCol >= len(row) || dateCol >= len(row) {
+				continue
+			}
+			id := strings.TrimSpace(fmt.Sprint(row[idCol]))
+			date := strings.TrimSpace(fmt.Sprint(row[dateCol]))
+			if _, err := time.Parse(time.DateOnly, date); err != nil || id == "" || date < today {
+				continue
+			}
+			key := strings.ToLower(strings.Join(strings.Fields(id), " "))
+			if date > latest[key].DisabledUntil {
+				latest[key] = suppressedTest{id, date}
+			}
+		}
+	}
+	list := make([]suppressedTest, 0, len(latest))
+	for _, t := range latest {
+		list = append(list, t)
+	}
+	slices.SortFunc(list, func(a, b suppressedTest) int {
+		return cmp.Or(cmp.Compare(a.DisabledUntil, b.DisabledUntil), cmp.Compare(a.TestID, b.TestID))
+	})
+	return list
+}
+
+// writeJSONReport adds "suppressed" only when the caller asked for it (non-nil).
+func writeJSONReport(w io.Writer, results []result, suppressed []suppressedTest) error {
 	type check struct {
 		Name   string `json:"name"`
 		Status string `json:"status"`
 	}
 	report := struct {
-		Checks   []check `json:"checks"`
-		Warnings int     `json:"warnings"`
-		Errors   int     `json:"errors"`
-	}{Checks: make([]check, 0, len(results))}
+		Checks     []check          `json:"checks"`
+		Warnings   int              `json:"warnings"`
+		Errors     int              `json:"errors"`
+		Suppressed []suppressedTest `json:"suppressed,omitzero"`
+	}{Checks: make([]check, 0, len(results)), Suppressed: suppressed}
 	for _, r := range results {
 		var state string
 		switch r.status {
