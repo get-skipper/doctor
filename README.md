@@ -19,7 +19,7 @@ Provide your credentials and spreadsheet ID via flags or env vars:
 
 ```bash
 export SKIPPER_SPREADSHEET_ID="1Nbjf_..."
-export GOOGLE_CREDS_B64="ey..."  # or GOOGLE_CREDENTIALS_FILE="path/to/sa.json"
+export GOOGLE_CREDS_B64="ey..."  # or SKIPPER_CREDENTIALS_FILE="path/to/sa.json"
 
 doctor
 ```
@@ -69,7 +69,8 @@ Exit code is **0** if all checks pass, **1** if any warning or error is found.
 | Variable | Default | Purpose |
 |---|---|---|
 | `SKIPPER_SPREADSHEET_ID` | — | Spreadsheet ID (required) |
-| `GOOGLE_CREDENTIALS_FILE` | — | Path to service account JSON |
+| `SKIPPER_CREDENTIALS_FILE` | — | Path to service account JSON (same name as the Skipper plugins) |
+| `GOOGLE_CREDENTIALS_FILE` | — | Deprecated alias of `SKIPPER_CREDENTIALS_FILE`, read when that is unset |
 | `GOOGLE_CREDS_B64` | — | Base64-encoded service account JSON (for CI) |
 | `SKIPPER_SHEET_NAME` | — | Sheet name (optional, uses first sheet if empty) |
 | `SKIPPER_REFERENCE_SHEETS` | — | Comma-separated reference sheet names (optional) |

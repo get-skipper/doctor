@@ -161,3 +161,15 @@ func TestScopeFollowsWriteCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialsFileFromEnv(t *testing.T) {
+	for _, tt := range []struct{ skipper, google, want string }{
+		{"a", "", "a"}, {"", "b", "b"}, {"a", "b", "a"}, {"", "", ""},
+	} {
+		t.Setenv("SKIPPER_CREDENTIALS_FILE", tt.skipper)
+		t.Setenv("GOOGLE_CREDENTIALS_FILE", tt.google)
+		if got := credentialsFileFromEnv(); got != tt.want {
+			t.Errorf("%+v: got %q", tt, got)
+		}
+	}
+}
