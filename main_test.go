@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,7 +20,7 @@ func TestJSONReport(t *testing.T) {
 			status: statusError, detail: "omitted reference detail"},
 		{label: "Write permission", status: statusSkip},
 	}
-	if err := writeJSONReport(&out, checks); err != nil {
+	if err := writeJSONReport(&out, checks, nil); err != nil {
 		t.Fatal(err)
 	}
 	var report struct {
@@ -101,5 +102,24 @@ func TestCheckTestIDs(t *testing.T) {
 				t.Errorf("got %+v, want status %v, detail %q", got, tt.status, tt.detail)
 			}
 		})
+	}
+}
+
+func TestSuppressedTests(t *testing.T) {
+	header := []any{"testId", "disabledUntil"}
+	primary := [][]any{header, {"a  Test", "2026-01-10"}, {"past", "2026-01-09"}, {"bad", "soon"}, {"short"}, {"later", "2026-03-01"}}
+	reference := [][]any{header, {"A test", "2026-02-01"}, {"", "2026-02-01"}}
+	got := suppressedTests([][][]any{primary, reference}, "2026-01-10")
+	want := []suppressedTest{{"A test", "2026-02-01"}, {"later", "2026-03-01"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+
+	var out bytes.Buffer
+	if err := writeJSONReport(&out, nil, suppressedTests(nil, "2026-01-10")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"suppressed":[]`) {
+		t.Errorf("requested empty list must be present: %s", &out)
 	}
 }

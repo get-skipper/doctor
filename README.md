@@ -34,6 +34,9 @@ doctor \
   --reference-sheets "Shared,Mobile"
 ```
 
+Add `--list-suppressed` to `--json` to include the currently disabled tests as
+`suppressed: [{testId, disabledUntil}]` (this puts test IDs in the output).
+
 For CI, run `doctor --json` with the same configuration. Standard output is one
 JSON object with `checks` (an ordered array of check names and statuses), plus
 `warnings` and `errors` counts. Statuses are `ok`, `warning`, `error` and
