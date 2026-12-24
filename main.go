@@ -66,7 +66,7 @@ const (
 
 func main() {
 	var spreadsheetID, sheetName string
-	credentialsPath := flag.String("credentials", os.Getenv("GOOGLE_CREDENTIALS_FILE"), "Path to service account JSON")
+	credentialsPath := flag.String("credentials", credentialsFileFromEnv(), "Path to service account JSON")
 	flag.StringVar(&spreadsheetID, "spreadsheet-id", os.Getenv("SKIPPER_SPREADSHEET_ID"), "Spreadsheet ID")
 	flag.StringVar(&sheetName, "sheet-name", os.Getenv("SKIPPER_SHEET_NAME"), "Sheet name (optional, uses first sheet if empty)")
 	refSheets := flag.String("reference-sheets", os.Getenv("SKIPPER_REFERENCE_SHEETS"), "Comma-separated reference sheet names (optional)")
@@ -129,6 +129,11 @@ func main() {
 	}
 
 	os.Exit(exitCode(results))
+}
+
+// credentialsFileFromEnv prefers the plugins' name; GOOGLE_CREDENTIALS_FILE is deprecated.
+func credentialsFileFromEnv() string {
+	return cmp.Or(os.Getenv("SKIPPER_CREDENTIALS_FILE"), os.Getenv("GOOGLE_CREDENTIALS_FILE"))
 }
 
 // exitCode is 1 when any check warned or failed.
@@ -239,7 +244,7 @@ func checkCredentials(cfg appConfig) ([]byte, result) {
 		return nil, result{
 			label:  "Credentials parsed",
 			status: statusError,
-			detail: "no credentials provided (set GOOGLE_CREDS_B64 or GOOGLE_CREDENTIALS_FILE)",
+			detail: "no credentials provided (set GOOGLE_CREDS_B64 or SKIPPER_CREDENTIALS_FILE)",
 		}
 	}
 
