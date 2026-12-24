@@ -37,6 +37,10 @@ doctor \
 Add `--list-suppressed` to `--json` to include the currently disabled tests as
 `suppressed: [{testId, disabledUntil}]` (this puts test IDs in the output).
 
+By default `doctor` asks for the read-only Sheets scope, so a **Viewer** share is
+enough. Pass `--check-write` (on by default when `SKIPPER_MODE=sync`) to also
+check editor access.
+
 For CI, run `doctor --json` with the same configuration. Standard output is one
 JSON object with `checks` (an ordered array of check names and statuses), plus
 `warnings` and `errors` counts. Statuses are `ok`, `warning`, `error` and
@@ -55,7 +59,7 @@ The doctor validates:
 - **Schema valid** — header row contains the required column names (`testId`, `disabledUntil`)
 - **Test IDs** — warns about leading or trailing whitespace and duplicate non-empty `testId` values. IDs are compared case-sensitively after trimming. Warnings list row numbers, not IDs.
 - **Date formats** — all `disabledUntil` values match `YYYY-MM-DD` (warns on invalid rows)
-- **Write permission** — for sync mode, the service account has editor role
+- **Write permission** — only with `--check-write` or `SKIPPER_MODE=sync`: the service account has editor role
 - **Reference sheets** — any linked tabs are accessible
 
 Exit code is **0** if all checks pass, **1** if any warning or error is found.
@@ -69,6 +73,7 @@ Exit code is **0** if all checks pass, **1** if any warning or error is found.
 | `GOOGLE_CREDS_B64` | — | Base64-encoded service account JSON (for CI) |
 | `SKIPPER_SHEET_NAME` | — | Sheet name (optional, uses first sheet if empty) |
 | `SKIPPER_REFERENCE_SHEETS` | — | Comma-separated reference sheet names (optional) |
+| `SKIPPER_MODE` | — | `sync` turns on the write permission check |
 | `NO_COLOR` | — | Disable colored output |
 
 ## GitHub Actions

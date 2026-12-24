@@ -20,6 +20,7 @@ import (
 type fakeSheets struct {
 	tabs        map[string][][]any
 	writeStatus int // status of the write probe
+	scopes      *[]string
 }
 
 func (f fakeSheets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -30,6 +31,15 @@ func (f fakeSheets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == "/token":
+		if f.scopes != nil {
+			// The requested scope is a claim of the signed JWT.
+			_, claims, _ := strings.Cut(r.FormValue("assertion"), ".")
+			claims, _, _ = strings.Cut(claims, ".")
+			raw, _ := base64.RawURLEncoding.DecodeString(claims)
+			var c struct{ Scope string }
+			json.Unmarshal(raw, &c)
+			*f.scopes = append(*f.scopes, c.Scope)
+		}
 		json.NewEncoder(w).Encode(map[string]any{"access_token": "t", "token_type": "Bearer", "expires_in": 3600})
 	case strings.HasSuffix(r.URL.Path, ":batchUpdate"):
 		if f.writeStatus != http.StatusOK {
@@ -107,6 +117,7 @@ func TestRunChecks(t *testing.T) {
 				writeStatus: tt.write,
 			})
 			cfg.referenceSheets = tt.refs
+			cfg.checkWrite = true
 			results := runChecks(context.Background(), cfg, nil)
 			if got := exitCode(results); got != tt.exit {
 				t.Errorf("exit code %d, want %d (%+v)", got, tt.exit, results)
@@ -121,5 +132,32 @@ func TestRunChecks(t *testing.T) {
 			}
 			t.Fatalf("check %q not run: %+v", tt.label, results)
 		})
+	}
+}
+
+func TestScopeFollowsWriteCheck(t *testing.T) {
+	for _, tt := range []struct {
+		checkWrite bool
+		scope      string
+		write      status
+	}{
+		{false, sheetsReadOnlyScope, statusSkip},
+		{true, sheetsScope, statusOK},
+	} {
+		var scopes []string
+		cfg := fakeConfig(t, fakeSheets{
+			tabs:        map[string][][]any{"main": {{"testId", "disabledUntil"}}},
+			writeStatus: http.StatusOK,
+			scopes:      &scopes,
+		})
+		cfg.checkWrite = tt.checkWrite
+		results := runChecks(context.Background(), cfg, nil)
+		last := results[len(results)-1]
+		if last.label != "Write permission" || last.status != tt.write || exitCode(results) != 0 {
+			t.Errorf("checkWrite=%v: %+v", tt.checkWrite, results)
+		}
+		if len(scopes) == 0 || scopes[0] != tt.scope {
+			t.Errorf("checkWrite=%v requested %v", tt.checkWrite, scopes)
+		}
 	}
 }

@@ -46,11 +46,16 @@ type appConfig struct {
 	referenceSheets []string
 	// onRows, when set, receives the rows of every sheet that was read.
 	onRows func([][]any)
+	// checkWrite probes editor access, which needs the full Sheets scope.
+	checkWrite bool
 	// apiOptions lets tests point the Sheets client at a fake server.
 	apiOptions []option.ClientOption
 }
 
-const sheetsScope = "https://www.googleapis.com/auth/spreadsheets"
+const (
+	sheetsScope         = "https://www.googleapis.com/auth/spreadsheets"
+	sheetsReadOnlyScope = sheetsScope + ".readonly"
+)
 
 const (
 	colorGreen  = 32
@@ -68,6 +73,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "Show version")
 	jsonOutput := flag.Bool("json", false, "Print a JSON report to stdout")
 	listSuppressed := flag.Bool("list-suppressed", false, "With --json, include the IDs and dates of currently disabled tests")
+	checkWrite := flag.Bool("check-write", os.Getenv("SKIPPER_MODE") == "sync", "Also check editor access, needed for sync mode (default when SKIPPER_MODE=sync)")
 	flag.Parse()
 
 	if *showVersion {
@@ -80,6 +86,7 @@ func main() {
 		credentialsPath: *credentialsPath,
 		credentialsB64:  os.Getenv("GOOGLE_CREDS_B64"),
 		sheetName:       sheetName,
+		checkWrite:      *checkWrite,
 	}
 
 	if *refSheets != "" {
@@ -151,7 +158,11 @@ func runChecks(ctx context.Context, cfg appConfig, reportCheck func(result)) []r
 	}
 
 	// Step 2: Sheets API service
-	svc, res := buildSheetsService(ctx, credJSON, cfg.apiOptions...)
+	scope := sheetsReadOnlyScope
+	if cfg.checkWrite {
+		scope = sheetsScope
+	}
+	svc, res := buildSheetsService(ctx, credJSON, scope, cfg.apiOptions...)
 	record(res)
 	if res.status == statusError {
 		return results
@@ -198,7 +209,10 @@ func runChecks(ctx context.Context, cfg appConfig, reportCheck func(result)) []r
 	record(res)
 
 	// Step 7: Write permission
-	res = checkWritePermission(ctx, svc, cfg.spreadsheetID)
+	res = result{label: "Write permission", status: statusSkip, detail: "not checked (use --check-write for sync mode)"}
+	if cfg.checkWrite {
+		res = checkWritePermission(ctx, svc, cfg.spreadsheetID)
+	}
 	record(res)
 
 	// Step 8: Reference sheets
@@ -261,7 +275,7 @@ func checkCredentials(cfg appConfig) ([]byte, result) {
 	// Verify with Google
 	verifyCtx, verifyCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer verifyCancel()
-	if _, err := google.CredentialsFromJSON(verifyCtx, raw, sheetsScope); err != nil {
+	if _, err := google.CredentialsFromJSON(verifyCtx, raw, sheetsReadOnlyScope); err != nil {
 		return nil, result{
 			label:  "Credentials parsed",
 			status: statusError,
@@ -276,8 +290,8 @@ func checkCredentials(cfg appConfig) ([]byte, result) {
 	}
 }
 
-func buildSheetsService(ctx context.Context, credJSON []byte, extra ...option.ClientOption) (*sheets.Service, result) {
-	creds, err := google.CredentialsFromJSON(ctx, credJSON, sheetsScope)
+func buildSheetsService(ctx context.Context, credJSON []byte, scope string, extra ...option.ClientOption) (*sheets.Service, result) {
+	creds, err := google.CredentialsFromJSON(ctx, credJSON, scope)
 	if err != nil {
 		return nil, result{
 			label:  "Sheets API credentials",
