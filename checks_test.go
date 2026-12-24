@@ -1,0 +1,125 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"google.golang.org/api/option"
+)
+
+// fakeSheets serves the token endpoint and the Sheets API calls doctor makes.
+type fakeSheets struct {
+	tabs        map[string][][]any
+	writeStatus int // status of the write probe
+}
+
+func (f fakeSheets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	fail := func(code int) {
+		w.WriteHeader(code)
+		json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": code}})
+	}
+	switch {
+	case r.URL.Path == "/token":
+		json.NewEncoder(w).Encode(map[string]any{"access_token": "t", "token_type": "Bearer", "expires_in": 3600})
+	case strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+		if f.writeStatus != http.StatusOK {
+			fail(f.writeStatus)
+			return
+		}
+		w.Write([]byte("{}"))
+	case strings.Contains(r.URL.Path, "/values/"):
+		_, name, _ := strings.Cut(r.URL.Path, "/values/")
+		rows, ok := f.tabs[strings.Trim(name, "'")]
+		if !ok {
+			fail(http.StatusBadRequest)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"values": rows})
+	default:
+		json.NewEncoder(w).Encode(map[string]any{
+			"sheets": []any{map[string]any{"properties": map[string]any{"title": "main"}}},
+		})
+	}
+}
+
+func fakeConfig(t *testing.T, f fakeSheets) appConfig {
+	t.Helper()
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sa, err := json.Marshal(map[string]string{
+		"type":         "service_account",
+		"client_email": "bot@example.test",
+		"private_key":  string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+		"token_uri":    srv.URL + "/token",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return appConfig{
+		spreadsheetID:  "id",
+		credentialsB64: base64.StdEncoding.EncodeToString(sa),
+		apiOptions:     []option.ClientOption{option.WithEndpoint(srv.URL)},
+	}
+}
+
+func TestRunChecks(t *testing.T) {
+	header := []any{"testId", "disabledUntil"}
+	good := [][]any{header, {"a", "2026-01-01"}, {"b"}}
+	tests := []struct {
+		name   string
+		rows   [][]any
+		refs   []string
+		write  int
+		label  string // the check under test
+		status status
+		exit   int
+	}{
+		{"healthy", good, nil, 200, "Write permission", statusOK, 0},
+		{"missing column", [][]any{{"testId"}}, nil, 200, "Schema valid", statusError, 1},
+		{"empty sheet", [][]any{}, nil, 200, "Schema valid", statusError, 1},
+		{"bad date", [][]any{header, {"a", "01/02/2026"}}, nil, 200, "Date formats", statusWarn, 1},
+		{"viewer role", good, nil, 403, "Write permission", statusWarn, 1},
+		{"reference sheet found", good, []string{"shared"}, 200, `Reference sheet "shared"`, statusOK, 0},
+		{"reference sheet missing", good, []string{"nope"}, 200, `Reference sheet "nope"`, statusError, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := fakeConfig(t, fakeSheets{
+				tabs:        map[string][][]any{"main": tt.rows, "shared": good},
+				writeStatus: tt.write,
+			})
+			cfg.referenceSheets = tt.refs
+			results := runChecks(context.Background(), cfg, nil)
+			if got := exitCode(results); got != tt.exit {
+				t.Errorf("exit code %d, want %d (%+v)", got, tt.exit, results)
+			}
+			for _, r := range results {
+				if r.label == tt.label {
+					if r.status != tt.status {
+						t.Errorf("got %+v, want status %v", r, tt.status)
+					}
+					return
+				}
+			}
+			t.Fatalf("check %q not run: %+v", tt.label, results)
+		})
+	}
+}

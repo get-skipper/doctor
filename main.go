@@ -46,6 +46,8 @@ type appConfig struct {
 	referenceSheets []string
 	// onRows, when set, receives the rows of every sheet that was read.
 	onRows func([][]any)
+	// apiOptions lets tests point the Sheets client at a fake server.
+	apiOptions []option.ClientOption
 }
 
 const sheetsScope = "https://www.googleapis.com/auth/spreadsheets"
@@ -119,17 +121,17 @@ func main() {
 		printSummary(results)
 	}
 
-	hasError := false
+	os.Exit(exitCode(results))
+}
+
+// exitCode is 1 when any check warned or failed.
+func exitCode(results []result) int {
 	for _, r := range results {
 		if r.status == statusWarn || r.status == statusError {
-			hasError = true
-			break
+			return 1
 		}
 	}
-
-	if hasError {
-		os.Exit(1)
-	}
+	return 0
 }
 
 func runChecks(ctx context.Context, cfg appConfig, reportCheck func(result)) []result {
@@ -149,7 +151,7 @@ func runChecks(ctx context.Context, cfg appConfig, reportCheck func(result)) []r
 	}
 
 	// Step 2: Sheets API service
-	svc, res := buildSheetsService(ctx, credJSON)
+	svc, res := buildSheetsService(ctx, credJSON, cfg.apiOptions...)
 	record(res)
 	if res.status == statusError {
 		return results
@@ -274,7 +276,7 @@ func checkCredentials(cfg appConfig) ([]byte, result) {
 	}
 }
 
-func buildSheetsService(ctx context.Context, credJSON []byte) (*sheets.Service, result) {
+func buildSheetsService(ctx context.Context, credJSON []byte, extra ...option.ClientOption) (*sheets.Service, result) {
 	creds, err := google.CredentialsFromJSON(ctx, credJSON, sheetsScope)
 	if err != nil {
 		return nil, result{
@@ -284,7 +286,7 @@ func buildSheetsService(ctx context.Context, credJSON []byte) (*sheets.Service, 
 		}
 	}
 
-	svc, err := sheets.NewService(ctx, option.WithCredentials(creds))
+	svc, err := sheets.NewService(ctx, append([]option.ClientOption{option.WithCredentials(creds)}, extra...)...)
 	if err != nil {
 		return nil, result{
 			label:  "Sheets API credentials",
